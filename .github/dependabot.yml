@@ -22,25 +22,67 @@ updates:
     schedule:
       interval: "daily"
 
+  # The apache org only permits action SHAs listed in
+  # apache/infrastructure-actions/approved_patterns.yml. INFRA's allowlist
+  # review lags an upstream release by roughly a week, and a PR opened before
+  # the new SHA lands there gets startup_failure with no check attached to the
+  # PR at all. The cooldown holds the bump until the allowlist has caught up.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "daily"
+    cooldown:
+      default-days: 10
 
   - package-ecosystem: "maven"
     directory: "/"
     schedule:
       interval: "daily"
-    target-branch: "mvnd-1.x"
+    target-branch: "mvnd-1.0.x"
     labels:
       - "backport"
       - "dependencies"
+    ignore:
+      # mrm-maven-plugin 2.x requires Java 17; the 1.x line builds for Java 8
+      - dependency-name: "org.codehaus.mojo:mrm-maven-plugin"
+        versions: [">= 2.0.0"]
+      # Groovy 6 requires Java 17; this line still builds on JDK 11
+      - dependency-name: "org.apache.groovy:*"
+        versions: [">= 6.0.0"]
+      # provisio-maven-plugin 2.x is not compatible with the mvnd 1.x line
+      - dependency-name: "ca.vanzyl.provisio.maven.plugins:provisio-maven-plugin"
+        versions: [">= 2.0.0"]
+      # mvnd 1.x uses SLF4J 1.7.x
+      - dependency-name: "org.slf4j:*"
+        versions: [">= 2.0.0"]
+      # Baseline is Maven 3.9 with Resolver 1.9; Maven 3.10 pulls Resolver 2.x.
+      # Excludes the Maven artifacts this line uses.
+      - dependency-name: "org.apache.maven:apache-maven"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-artifact"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-core"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-embedder"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-model"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-plugin-api"
+        versions: [">= 3.10.0"]
+      - dependency-name: "org.apache.maven:maven-slf4j-provider"
+        versions: [">= 3.10.0"]
+      # Resolver 2.x is not part of the Maven 3.9 baseline.
+      - dependency-name: "org.apache.maven.resolver:*"
+        versions: [">= 2.0.0"]
 
+  # Same allowlist cooldown as the master github-actions entry above.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "daily"
-    target-branch: "mvnd-1.x"
+    target-branch: "mvnd-1.0.x"
     labels:
       - "backport"
       - "dependencies"
+    cooldown:
+      default-days: 10

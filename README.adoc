@@ -75,6 +75,13 @@ Note: There are two formulae: `mvnd` installs the preview 2.x version (embedding
 sudo port install mvnd
 ----
 
+=== Install using https://aquaproj.github.io/[aqua]
+
+[source,shell]
+----
+aqua g -i apache/maven-mvnd
+----
+
 === Other installers
 
 We're looking for contribution to support https://community.chocolatey.org/packages/mvndaemon/[Chocolatey], https://scoop.sh/[Scoop] or
@@ -135,15 +142,49 @@ Default locale: en_IE, platform encoding: UTF-8
 OS name: "linux", version: "5.6.13-200.fc31.x86_64", arch: "amd64", family: "unix"
 ----
 +
-If you are on Windows and see a message that `VCRUNTIME140.dll was not found`, you need to install
-`vc_redist.x64.exe` from https://support.microsoft.com/en-us/help/2977003/the-latest-supported-visual-c-downloads.
-See https://github.com/oracle/graal/issues/1762 for more information.
-+
 If you are on macOS, you'll need to remove the quarantine flags from all the files after unpacking the archive:
 [source,shell]
 ----
 $ xattr -r -d com.apple.quarantine mvnd-x.y.z-darwin-amd64
 ----
+
+=== Supported platforms
+
+The daemon runs on Java 17 or later.
+The `bin/mvnd` native client is built with GraalVM `native-image` for four platforms; on any other platform,
+`bin/mvnd.sh` (`bin/mvnd.cmd` on Windows) runs the Java client instead.
+The daemon also loads `mvndnative`, a small JNI library for `setenv`, `chdir` and macOS memory information,
+which is prebuilt for the platforms in the following table.
+The last column lists the Java 17 or later builds that vendors published as of October 2026.
+
+[cols="3,1,1,4",options="header"]
+|===
+|Platform |Native client |JNI library |Java builds (17, 21, 25)
+
+|Linux x86_64 |yes |yes |Temurin, Liberica, Zulu, Microsoft: 17, 21, 25
+|Linux aarch64 |yes |yes |Temurin, Liberica, Zulu, Microsoft: 17, 21, 25
+|Linux ppc64le |no |yes |Temurin, Liberica: 17, 21, 25
+|Linux armv6, armv7 (hard-float) |no |yes |Liberica: 17, 21, 25; Temurin, Zulu: 17
+|Linux arm (`softfp`) |no |no |none found
+|Linux x86 (32-bit) |no |no |Liberica: 17, 21; Zulu: 17
+|macOS aarch64 |yes |yes |Temurin, Liberica, Zulu, Microsoft: 17, 21, 25
+|macOS x86_64 |no |yes |Temurin, Liberica, Zulu, Microsoft: 17, 21, 25
+|Windows x86_64 |yes |yes |Temurin, Liberica, Zulu, Microsoft: 17, 21, 25
+|Windows x86 (32-bit) |no |no |Temurin, Zulu: 17
+|Windows aarch64 |no |no |Microsoft, Zulu: 17, 21, 25; Temurin: 21
+|FreeBSD x86_64 |no |yes |FreeBSD ports: 17, 21, 25
+|FreeBSD x86 (32-bit) |no |no |FreeBSD ports: 17, 21
+|===
+
+On Linux, the native client links to the system C library dynamically and needs glibc 2.12 or later on x86_64,
+or glibc 2.17 or later on aarch64; the release workflow checks both limits.
+When the native client cannot load, for example on an older glibc, `bin/mvnd.sh` runs the Java client instead.
+
+A native client takes its glibc requirement from the system that builds it, not from GraalVM:
+GraalVM's own static libraries need nothing newer than glibc 2.17.
+Built on Ubuntu 24.04 without the release workflow's adjustments, the client needs glibc 2.34; built inside AlmaLinux 8,
+it needs only glibc 2.17 on aarch64. AlmaLinux 8 needs the `zlib-static` package from its `powertools` repository for
+the build.
 
 == Usage
 
@@ -152,6 +193,15 @@ $ xattr -r -d com.apple.quarantine mvnd-x.y.z-darwin-amd64
 [source,shell]
 ----
 mvnd verify
+----
+
+Output that plugins write to `System.out` is collected per project and rendered by the client, so it can appear
+reordered or, with `--quiet`, not at all. When a script needs that output unchanged, as with `help:evaluate`, add
+`--raw-streams`:
+
+[source,shell]
+----
+mvnd help:evaluate -Dexpression=project.version -q -DforceStdout --raw-streams
 ----
 
 == `mvnd` specific options

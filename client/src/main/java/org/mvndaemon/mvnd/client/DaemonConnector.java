@@ -19,6 +19,7 @@
 package org.mvndaemon.mvnd.client;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
@@ -332,6 +333,44 @@ public class DaemonConnector {
                 "Timeout waiting to connect to the Maven daemon.\n" + diag.describe());
     }
 
+    /**
+     * Splits the value of {@code mvnd.jvmArgs} into arguments. Whitespace separates arguments, and double or single
+     * quotes group characters (including whitespace) into the current argument. The quotes themselves are removed
+     * and there is no other escaping. An unterminated quote extends to the end of the input.
+     */
+    static List<String> splitJvmArgs(String jvmArgs) {
+        List<String> result = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inArg = false;
+        char quote = 0;
+        for (int i = 0; i < jvmArgs.length(); i++) {
+            char c = jvmArgs.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                } else {
+                    current.append(c);
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+                inArg = true;
+            } else if (Character.isWhitespace(c)) {
+                if (inArg) {
+                    result.add(current.toString());
+                    current.setLength(0);
+                    inArg = false;
+                }
+            } else {
+                current.append(c);
+                inArg = true;
+            }
+        }
+        if (inArg) {
+            result.add(current.toString());
+        }
+        return result;
+    }
+
     static String newId() {
         return String.format("%08x", new Random().nextInt());
     }
@@ -411,11 +450,7 @@ public class DaemonConnector {
             // jvm args
             String jvmArgs = parameters.jvmArgs();
             if (jvmArgs != null) {
-                for (String arg : jvmArgs.split(" ")) {
-                    if (!arg.isEmpty()) {
-                        args.add(arg);
-                    }
-                }
+                args.addAll(splitJvmArgs(jvmArgs));
             }
             // memory
             String minHeapSize = parameters.minHeapSize();
@@ -533,6 +568,10 @@ public class DaemonConnector {
             throws DaemonException.ConnectException {
         LOGGER.debug("Connecting to Daemon");
         try {
+            if (!isAlive(daemon.getPid())) {
+                throw new DaemonException.ConnectException(
+                        String.format("The daemon process %d is no longer running.", daemon.getPid()));
+            }
             DaemonConnection connection = connect(daemon.getAddress(), daemon.getToken());
             return new DaemonClientConnection(connection, daemon, staleAddressDetector, newDaemon, parameters);
         } catch (DaemonException.ConnectException e) {
@@ -563,8 +602,27 @@ public class DaemonConnector {
         }
     }
 
+    /**
+     * Daemons only listen on the loopback interface, so the client never sends its environment and arguments to an
+     * address read from the registry that points anywhere else.
+     */
+    static void checkLocal(SocketAddress address) throws DaemonException.ConnectException {
+        if (address instanceof InetSocketAddress) {
+            InetAddress ia = ((InetSocketAddress) address).getAddress();
+            if (ia == null || !ia.isLoopbackAddress()) {
+                throw new DaemonException.ConnectException(
+                        String.format("Refusing to connect to %s: not a loopback address.", address));
+            }
+        }
+    }
+
+    static boolean isAlive(int pid) {
+        return pid <= 0 || ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+    }
+
     public DaemonConnection connect(String str, byte[] token) throws DaemonException.ConnectException {
         SocketAddress address = SocketFamily.fromString(str);
+        checkLocal(address);
         try {
             LOGGER.debug("Trying to connect to address {}.", address);
             SocketFamily family = SocketFamily.familyOf(address);

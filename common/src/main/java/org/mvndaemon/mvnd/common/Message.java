@@ -65,6 +65,14 @@ public abstract class Message {
     public static final int PRINT_ERR = 26;
     public static final int REQUEST_INPUT = 27;
     public static final int INPUT_DATA = 28;
+    public static final int REQUEST_INPUT_AVAILABLE = 29;
+    public static final int INPUT_AVAILABLE_DATA = 30;
+    /**
+     * Live per-test progress for a project's line while surefire/failsafe run.
+     * TODO: the daemon-side feed that emits this message is not implemented on mvnd-1.x yet; until it
+     * lands in a follow-up commit, the client render stays dormant (no test-progress suffix is shown).
+     */
+    public static final int PROJECT_TEST_PROGRESS = 31;
 
     final int type;
 
@@ -89,6 +97,8 @@ public abstract class Message {
             case PROJECT_LOG_MESSAGE:
             case DISPLAY:
                 return ProjectEvent.read(type, input);
+            case PROJECT_TEST_PROGRESS:
+                return ProjectTestProgressEvent.read(input);
             case BUILD_EXCEPTION:
                 return BuildException.read(input);
             case KEEP_ALIVE:
@@ -122,6 +132,10 @@ public abstract class Message {
                 return RequestInput.read(input);
             case INPUT_DATA:
                 return InputData.read(input);
+            case REQUEST_INPUT_AVAILABLE:
+                return RequestInputAvailable.read(input);
+            case INPUT_AVAILABLE_DATA:
+                return InputAvailableData.read(input);
         }
         throw new IllegalStateException("Unexpected message type: " + type);
     }
@@ -149,11 +163,15 @@ public abstract class Message {
             case PRINT_ERR:
             case REQUEST_INPUT:
             case INPUT_DATA:
+            case REQUEST_INPUT_AVAILABLE:
+            case INPUT_AVAILABLE_DATA:
                 return 2;
             case PROJECT_STARTED:
                 return 3;
             case MOJO_STARTED:
                 return 4;
+            case PROJECT_TEST_PROGRESS:
+                return 5;
             case EXECUTION_FAILURE:
                 return 10;
             case TRANSFER_INITIATED:
@@ -373,7 +391,7 @@ public abstract class Message {
         @Override
         public String toString() {
             return "BuildRequest{" + "args="
-                    + args + ", workingDir='"
+                    + LogMasking.args(args) + ", workingDir='"
                     + workingDir + '\'' + ", projectDir='"
                     + projectDir + '\'' + '}';
         }
@@ -615,6 +633,103 @@ public abstract class Message {
         }
     }
 
+    public static class ProjectTestProgressEvent extends Message {
+        final String projectId;
+        final String testClass;
+        final String testMethod;
+        final int completed;
+        final int failures;
+        final int errors;
+        final int skipped;
+
+        public static ProjectTestProgressEvent read(DataInputStream input) throws IOException {
+            final String projectId = readUTF(input);
+            final String testClass = readUTF(input);
+            final String testMethod = readUTF(input);
+            final int completed = input.readInt();
+            final int failures = input.readInt();
+            final int errors = input.readInt();
+            final int skipped = input.readInt();
+            return new ProjectTestProgressEvent(projectId, testClass, testMethod, completed, failures, errors, skipped);
+        }
+
+        public ProjectTestProgressEvent(
+                String projectId,
+                String testClass,
+                String testMethod,
+                int completed,
+                int failures,
+                int errors,
+                int skipped) {
+            super(PROJECT_TEST_PROGRESS);
+            this.projectId = Objects.requireNonNull(projectId, "projectId cannot be null");
+            this.testClass = testClass;
+            this.testMethod = testMethod;
+            this.completed = completed;
+            this.failures = failures;
+            this.errors = errors;
+            this.skipped = skipped;
+        }
+
+        public String getProjectId() {
+            return projectId;
+        }
+
+        public String getTestClass() {
+            return testClass;
+        }
+
+        public String getTestMethod() {
+            return testMethod;
+        }
+
+        public int getCompleted() {
+            return completed;
+        }
+
+        public int getFailures() {
+            return failures;
+        }
+
+        public int getErrors() {
+            return errors;
+        }
+
+        public int getSkipped() {
+            return skipped;
+        }
+
+        @Override
+        public void write(DataOutputStream output) throws IOException {
+            super.write(output);
+            writeUTF(output, projectId);
+            writeUTF(output, testClass);
+            writeUTF(output, testMethod);
+            output.writeInt(completed);
+            output.writeInt(failures);
+            output.writeInt(errors);
+            output.writeInt(skipped);
+        }
+
+        @Override
+        public String toString() {
+            return "ProjectTestProgress{projectId='" + projectId + "', testClass='" + testClass + "', testMethod='"
+                    + testMethod + "', completed=" + completed + ", failures=" + failures + ", errors=" + errors
+                    + ", skipped=" + skipped + "}";
+        }
+    }
+
+    public static ProjectTestProgressEvent projectTestProgress(
+            String projectId,
+            String testClass,
+            String testMethod,
+            int completed,
+            int failures,
+            int errors,
+            int skipped) {
+        return new ProjectTestProgressEvent(projectId, testClass, testMethod, completed, failures, errors, skipped);
+    }
+
     public static class BuildStarted extends Message {
 
         final String projectId;
@@ -847,8 +962,8 @@ public abstract class Message {
         public String toString() {
             return "PromptResponse{" + "projectId='"
                     + projectId + '\'' + ", uid='"
-                    + uid + '\'' + ", message='"
-                    + message + '\'' + '}';
+                    + uid + '\'' + ", message="
+                    + (message == null ? "null" : "[" + message.length() + " chars]") + '}';
         }
 
         @Override
@@ -1113,13 +1228,73 @@ public abstract class Message {
 
         @Override
         public String toString() {
-            return "InputResponse{" + (data == null ? "eof" : "data='" + data + "'") + '}';
+            return "InputResponse{" + (data == null ? "eof" : "data=[" + data.length() + " chars]") + '}';
         }
 
         @Override
         public void write(DataOutputStream output) throws IOException {
             super.write(output);
             writeUTF(output, data);
+        }
+    }
+
+    public static class RequestInputAvailable extends Message {
+
+        private final String projectId;
+
+        public static RequestInputAvailable read(DataInputStream input) throws IOException {
+            String projectId = readUTF(input);
+            return new RequestInputAvailable(projectId);
+        }
+
+        RequestInputAvailable(String projectId) {
+            super(REQUEST_INPUT_AVAILABLE);
+            this.projectId = projectId;
+        }
+
+        public String getProjectId() {
+            return projectId;
+        }
+
+        @Override
+        public String toString() {
+            return "RequestInputAvailable{" + "projectId='" + projectId + "'}";
+        }
+
+        @Override
+        public void write(DataOutputStream output) throws IOException {
+            super.write(output);
+            writeUTF(output, projectId);
+        }
+    }
+
+    public static class InputAvailableData extends Message {
+
+        private final int bytesAvailable;
+
+        public static InputAvailableData read(DataInputStream input) throws IOException {
+            int bytesAvailable = input.readInt();
+            return new InputAvailableData(bytesAvailable);
+        }
+
+        InputAvailableData(int bytesAvailable) {
+            super(INPUT_AVAILABLE_DATA);
+            this.bytesAvailable = bytesAvailable;
+        }
+
+        public int getBytesAvailable() {
+            return bytesAvailable;
+        }
+
+        @Override
+        public String toString() {
+            return "InputAvailableData{" + "bytesAvailable='" + bytesAvailable + "'}";
+        }
+
+        @Override
+        public void write(DataOutputStream output) throws IOException {
+            super.write(output);
+            output.writeInt(bytesAvailable);
         }
     }
 
@@ -1141,6 +1316,14 @@ public abstract class Message {
 
     public static InputData inputEof() {
         return new InputData(null);
+    }
+
+    public static RequestInputAvailable requestInputAvailable(String projectId) {
+        return new RequestInputAvailable(projectId);
+    }
+
+    public static InputAvailableData inputAvailableData(int bytesAvailable) {
+        return new InputAvailableData(bytesAvailable);
     }
 
     public static StringMessage out(String message) {

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 #
-# Copyright 2019 the original author or authors.
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+#   http://www.apache.org/licenses/LICENSE-2.0
 #
-#      http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 #
 
 
@@ -38,7 +41,7 @@ function publishRelease() {
     MVND_PLATFORM=$3
 
     FILE="maven-mvnd-${VERSION}-${MVND_PLATFORM}.zip"
-    URL="https://downloads.apache.org/maven/mvnd/${VERSION}/${FILE}"
+    URL="https://dlcdn.apache.org/maven/mvnd/${VERSION}/${FILE}"
     RESPONSE="$(curl -s -X POST \
         -H "Consumer-Key: ${SDKMAN_CONSUMER_KEY}" \
         -H "Consumer-Token: ${SDKMAN_CONSUMER_TOKEN}" \
@@ -64,27 +67,30 @@ publishRelease ${VERSION} MAC_OSX darwin-amd64
 publishRelease ${VERSION} MAC_ARM64 darwin-aarch64
 publishRelease ${VERSION} WINDOWS_64 windows-amd64
 
-# master produces "betas" still, that must NOT be set as default
-# echo "Setting ${VERSION} as a default"
-# RESPONSE="$(curl -s -X PUT \
-#    -H "Consumer-Key: ${SDKMAN_CONSUMER_KEY}" \
-#    -H "Consumer-Token: ${SDKMAN_CONSUMER_TOKEN}" \
-#    -H "Content-Type: application/json" \
-#    -H "Accept: application/json" \
-#    -d '{"candidate": "mvnd", "version": "'${VERSION}'"}' \
-#    https://vendors.sdkman.io/default)"
-#
-# node -pe "
-#    var json = JSON.parse(process.argv[1]);
-#    if (json.status == 202) {
-#        json.status + ' as expected from /default';
-#    } else {
-#        console.log('Unexpected status from /default: ' + process.argv[1]);
-#        process.exit(1);
-#    }
-# " "${RESPONSE}"
+if echo "${VERSION}" | grep -qiE '(alpha|beta|rc|snapshot|milestone)'; then
+    echo "Skipping setting ${VERSION} as default (pre-release version)"
+else
+    echo "Setting ${VERSION} as a default"
+    RESPONSE="$(curl -s -X PUT \
+        -H "Consumer-Key: ${SDKMAN_CONSUMER_KEY}" \
+        -H "Consumer-Token: ${SDKMAN_CONSUMER_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json" \
+        -d '{"candidate": "mvnd", "version": "'${VERSION}'"}' \
+        https://vendors.sdkman.io/default)"
 
-RELEASE_URL="https://downloads.apache.org/maven/mvnd/${VERSION}"
+    node -pe "
+        var json = JSON.parse(process.argv[1]);
+        if (json.status == 202) {
+            json.status + ' as expected from /default';
+        } else {
+            console.log('Unexpected status from /default: ' + process.argv[1]);
+            process.exit(1);
+        }
+    " "${RESPONSE}"
+fi
+
+RELEASE_URL="https://dlcdn.apache.org/maven/mvnd/${VERSION}"
 echo "RELEASE_URL = $RELEASE_URL"
 
 RESPONSE="$(curl -s -X POST \

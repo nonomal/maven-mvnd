@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.security.MessageDigest;
@@ -39,6 +41,7 @@ import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -78,6 +81,7 @@ public class Server implements AutoCloseable, Runnable {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(Server.class);
     public static final int CANCEL_TIMEOUT = 10 * 1000;
+    static final long TOKEN_READ_TIMEOUT_MS = 5 * 1000;
 
     private final String daemonId;
     private final boolean noDaemon;
@@ -262,9 +266,8 @@ public class Server implements AutoCloseable, Runnable {
     private void client(SocketChannel socket) {
         LOGGER.info("Client connected");
         if (!checkToken(socket)) {
+            // Leave the state alone: a connection that cannot authenticate must not change it
             LOGGER.error("Received invalid token, dropping connection");
-            updateState(DaemonState.Idle);
-
             return;
         }
 
@@ -276,7 +279,12 @@ public class Server implements AutoCloseable, Runnable {
                         request.complete(message);
                     })
                     .start();
-            Message message = request.get(1, TimeUnit.MINUTES);
+            Message message;
+            try {
+                message = request.get(1, TimeUnit.MINUTES);
+            } catch (TimeoutException e) {
+                message = null;
+            }
             if (message == null) {
                 LOGGER.info("Could not receive request after one minute, dropping connection");
                 updateState(DaemonState.Idle);
@@ -303,20 +311,41 @@ public class Server implements AutoCloseable, Runnable {
     }
 
     private boolean checkToken(SocketChannel socket) {
-        byte[] token = new byte[info.getToken().length];
-        ByteBuffer tokenBuffer = ByteBuffer.wrap(token);
-
-        try {
-            do {
-                if (socket.read(tokenBuffer) == -1) {
-                    break;
-                }
-            } while (tokenBuffer.remaining() > 0);
-        } catch (final IOException e) {
-            LOGGER.debug("Discarding EOFException: {}", e.toString(), e);
-        }
-
+        byte[] token = readToken(socket, info.getToken().length, TOKEN_READ_TIMEOUT_MS);
         return MessageDigest.isEqual(info.getToken(), token);
+    }
+
+    /**
+     * Reads up to {@code size} bytes, giving up after {@code timeoutMs} so that a peer that connects and sends
+     * nothing cannot hold the (serial) accept loop. Bytes not received stay zero.
+     */
+    static byte[] readToken(SocketChannel socket, int size, long timeoutMs) {
+        byte[] token = new byte[size];
+        ByteBuffer tokenBuffer = ByteBuffer.wrap(token);
+        try {
+            socket.configureBlocking(false);
+            try (Selector selector = Selector.open()) {
+                socket.register(selector, SelectionKey.OP_READ);
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+                while (tokenBuffer.hasRemaining()) {
+                    long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (left <= 0) {
+                        LOGGER.info("No token received within {} ms", timeoutMs);
+                        break;
+                    }
+                    if (selector.select(left) > 0) {
+                        selector.selectedKeys().clear();
+                        if (socket.read(tokenBuffer) == -1) {
+                            break;
+                        }
+                    }
+                }
+            }
+            socket.configureBlocking(true);
+        } catch (final IOException e) {
+            LOGGER.debug("Discarding exception while reading the token: {}", e.toString(), e);
+        }
+        return token;
     }
 
     private void expirationCheck() {
@@ -509,7 +538,8 @@ public class Server implements AutoCloseable, Runnable {
         final BlockingQueue<Message> recvQueue = new LinkedBlockingDeque<>();
         final BuildEventListener buildEventListener = new ClientDispatcher(sendQueue);
         final DaemonInputStream daemonInputStream = new DaemonInputStream(
-                (projectId, bytesToRead) -> sendQueue.add(Message.requestInput(projectId, bytesToRead)));
+                (projectId, bytesToRead) -> sendQueue.add(Message.requestInput(projectId, bytesToRead)),
+                (projectId) -> sendQueue.add(Message.requestInputAvailable(projectId)));
         InputStream in = System.in;
         try {
             System.setIn(daemonInputStream);
@@ -557,10 +587,13 @@ public class Server implements AutoCloseable, Runnable {
                         }
                         LOGGER.info("Received message: {}", message);
                         if (message == Message.BareMessage.CANCEL_BUILD_SINGLETON) {
-                            updateState(Canceled);
+                            cancelRunningBuild();
                             return;
                         } else if (message instanceof Message.InputData) {
                             daemonInputStream.addInputData(((Message.InputData) message).getData());
+                        } else if (message instanceof Message.InputAvailableData) {
+                            daemonInputStream.addInputAvailableData(
+                                    ((Message.InputAvailableData) message).getBytesAvailable());
                         } else {
                             synchronized (recvQueue) {
                                 recvQueue.put(message);
@@ -569,7 +602,7 @@ public class Server implements AutoCloseable, Runnable {
                         }
                     }
                 } catch (DaemonException.RecoverableMessageIOException t) {
-                    updateState(Canceled);
+                    cancelRunningBuild();
                 } catch (Throwable t) {
                     updateState(Broken);
                     LOGGER.error("Error receiving events", t);
@@ -651,6 +684,22 @@ public class Server implements AutoCloseable, Runnable {
                 updateState(DaemonState.Idle);
                 System.gc();
             }
+        }
+    }
+
+    /**
+     * The receiver thread outlives the build: the client closing its socket after {@code BuildFinished} would
+     * otherwise turn an idle daemon into a canceled one, which no client reuses and which stops itself.
+     */
+    private void cancelRunningBuild() {
+        stateLock.lock();
+        try {
+            DaemonState state = getState();
+            if (state == Busy || state == StopRequested) {
+                updateState(Canceled);
+            }
+        } finally {
+            stateLock.unlock();
         }
     }
 

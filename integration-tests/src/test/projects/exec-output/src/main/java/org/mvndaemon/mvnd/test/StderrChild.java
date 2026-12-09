@@ -16,18 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-package org.mvndaemon.mvnd.client;
+package org.mvndaemon.mvnd.test;
 
-import org.apache.maven.cling.MavenCling;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+public class StderrChild {
 
-public class DefaultClient {
-    public static void main(String[] argv) throws Exception {
-        final Logger LOGGER = LoggerFactory.getLogger(DefaultClient.class);
-        LOGGER.warn("Found old JDK, fallback to the embedded maven!");
-        LOGGER.warn("Use JDK 17+ to run maven-mvnd client!");
-
-        MavenCling.main(argv);
+    public static void main(String[] args) {
+        System.err.println("From child stderr");
     }
 }

@@ -53,6 +53,38 @@ public class EnvironmentTest {
         assertEquals("", Environment.MAVEN_DEFINE.removeCommandLineOption(list("--define")));
     }
 
+    @Test
+    void mavenFileArguments() {
+        assertEquals("pom.xml", Environment.MAVEN_FILE.removeCommandLineOption(list("-f", "pom.xml")));
+        assertEquals("pom.xml", Environment.MAVEN_FILE.removeCommandLineOption(list("-fpom.xml")));
+        assertEquals("pom.xml", Environment.MAVEN_FILE.removeCommandLineOption(list("-f=pom.xml")));
+        assertEquals("pom.xml", Environment.MAVEN_FILE.removeCommandLineOption(list("--file", "pom.xml")));
+        assertEquals("pom.xml", Environment.MAVEN_FILE.removeCommandLineOption(list("--file=pom.xml")));
+    }
+
+    @Test
+    void mavenFailModeArgumentsAreNotMavenFileArguments() {
+        for (String failMode : Arrays.asList("-fae", "-ff", "-fn")) {
+            List<String> args = list(failMode, "verify");
+
+            Assertions.assertFalse(Environment.MAVEN_FILE.hasCommandLineOption(args));
+            Assertions.assertNull(Environment.MAVEN_FILE.removeCommandLineOption(args));
+            assertEquals(list(failMode, "verify"), args);
+        }
+    }
+
+    @Test
+    void voidOptionHonoursExplicitFalse() {
+        Assertions.assertNull(Environment.SERIAL.getCommandLineOption(list("-Dmvnd.serial=false")));
+        Assertions.assertNull(Environment.SERIAL.getCommandLineOption(list("--serial=false")));
+        assertEquals("", Environment.SERIAL.getCommandLineOption(list("-Dmvnd.serial=true")));
+        assertEquals("", Environment.SERIAL.getCommandLineOption(list("--serial")));
+        assertEquals("", Environment.SERIAL.getCommandLineOption(list("-1")));
+        List<String> args = list("-Dmvnd.serial=false", "clean");
+        Assertions.assertNull(Environment.SERIAL.removeCommandLineOption(args));
+        assertEquals(list("clean"), args);
+    }
+
     private List<String> list(String... items) {
         return new ArrayList<>(Arrays.asList(items));
     }

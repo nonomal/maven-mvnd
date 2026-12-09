@@ -39,7 +39,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -73,6 +75,7 @@ public class DefaultClient implements Client {
 
     public static void main(String[] argv) throws Exception {
         final List<String> args = new ArrayList<>(Arrays.asList(argv));
+        removeBlankArguments(args);
 
         // Log file
         Path logFile = null;
@@ -180,6 +183,14 @@ public class DefaultClient implements Client {
         System.exit(exitCode);
     }
 
+    /**
+     * Drops empty and blank arguments, like Maven does, so that e.g. an empty string passed by PowerShell is not
+     * mistaken for a goal.
+     */
+    static void removeBlankArguments(List<String> args) {
+        args.removeIf(arg -> arg.trim().isEmpty());
+    }
+
     public static Map<String, String> setSystemPropertiesFromCommandLine(List<String> args) {
         final HashMap<String, String> prevState = new HashMap<>();
         final Iterator<String> iterator = args.iterator();
@@ -236,10 +247,18 @@ public class DefaultClient implements Client {
                 "--add-opens java.base/java.io=ALL-UNNAMED "
                         + "--add-opens java.base/java.lang=ALL-UNNAMED "
                         + "--add-opens java.base/java.util=ALL-UNNAMED "
-                        + "--add-opens java.base/jdk.internal.misc=ALL-UNNAMED "
                         + "--add-opens java.base/sun.net.www.protocol.jar=ALL-UNNAMED "
                         + "--add-opens java.base/sun.nio.fs=ALL-UNNAMED",
                 true);
+    }
+
+    /**
+     * The environment forwarded to the daemon in the {@link Message.BuildRequest}. Defaults to the
+     * client's own environment; overridable so tests can run hermetically (e.g. without inheriting
+     * an ambient {@code MAVEN_ARGS}).
+     */
+    protected Map<String, String> buildRequestEnvironment() {
+        return System.getenv();
     }
 
     @Override
@@ -277,9 +296,21 @@ public class DefaultClient implements Client {
             output.accept(Message.log(v));
             // Print terminal information
             output.describeTerminal();
+            if (version) {
+                /*
+                 * -v/--version always makes Maven itself print its own version and return without running a
+                 * build, no matter what else is on the command line, so a daemon round trip could not add
+                 * anything here. Skip connecting to (and possibly spawning) a daemon just to get that same
+                 * answer back: the embedded Maven version is pinned at mvnd's own build time, so it does not
+                 * need a live daemon to report it either.
+                 */
+                output.accept(Message.log("Apache Maven " + buildProperties.getMavenVersion() + " (embedded)"));
+                output.accept(Message.log("Maven home: " + parameters.mvndHome()));
+                return DefaultResult.success(argv);
+            }
             /*
-             * Do not return, rather pass -v to the server so that the client module does not need to depend on any
-             * Maven artifacts
+             * Do not return, rather pass -V/-X to the server so that the client module does not need to depend
+             * on any Maven artifacts
              */
         }
 
@@ -325,16 +356,14 @@ public class DefaultClient implements Client {
                 return DefaultResult.success(argv);
             }
             if (Environment.PURGE.removeCommandLineOption(args) != null) {
-                String result = purgeLogs();
+                String result = purgeLogs(activeDaemons(registry));
                 output.accept(Message.out(result != null ? result : "Nothing to purge"));
                 return DefaultResult.success(argv);
             }
 
-            Optional<String> threads = Optional.ofNullable(Environment.MVND_THREADS.removeCommandLineOption(args));
-            Environment.MVND_THREADS.addCommandLineOption(args, threads.orElseGet(parameters::threads));
-
-            Optional<String> builder = Optional.ofNullable(Environment.MVND_BUILDER.removeCommandLineOption(args));
-            Environment.MVND_BUILDER.addCommandLineOption(args, builder.orElseGet(parameters::builder));
+            List<String> mavenConfig = DaemonParameters.readMavenConfig(parameters.mavenConfigPath());
+            addDefaultOption(Environment.MVND_THREADS, args, mavenConfig, parameters::threads);
+            addDefaultOption(Environment.MVND_BUILDER, args, mavenConfig, parameters::builder);
 
             Optional<String> settings = Optional.ofNullable(Environment.MAVEN_SETTINGS.removeCommandLineOption(args))
                     .or(() -> Optional.ofNullable(parameters.settings()).map(Path::toString));
@@ -374,16 +403,17 @@ public class DefaultClient implements Client {
                         args,
                         parameters.userDir().toString(),
                         parameters.multiModuleProjectDirectory().toString(),
-                        System.getenv()));
+                        buildRequestEnvironment()));
 
                 output.accept(Message.buildStatus(
                         "Connected to daemon " + daemon.getDaemon().getId() + ", scanning for projects..."));
 
                 // We've sent the request, so it gives us a bit of time to purge the logs
                 AtomicReference<String> purgeMessage = new AtomicReference<>();
+                Set<String> activeDaemons = activeDaemons(registry);
                 Thread purgeLog = new Thread(
                         () -> {
-                            purgeMessage.set(purgeLogs());
+                            purgeMessage.set(purgeLogs(activeDaemons));
                         },
                         "Log purge");
                 purgeLog.setDaemon(true);
@@ -420,9 +450,33 @@ public class DefaultClient implements Client {
         }
     }
 
-    private String purgeLogs() {
-        Path storage = parameters.daemonStorage();
-        Duration purgeLogPeriod = parameters.purgeLogPeriod();
+    /**
+     * Passes {@code env} to the daemon. A value given on the command line is kept, one given in
+     * {@code .mvn/maven.config} is left for Maven to read, and only otherwise is the default added.
+     */
+    static void addDefaultOption(
+            Environment env, List<String> args, List<String> mavenConfig, Supplier<String> defaultValue) {
+        String value = env.removeCommandLineOption(args);
+        if (value != null) {
+            env.addCommandLineOption(args, value);
+        } else if (!env.hasCommandLineOption(mavenConfig)) {
+            env.addCommandLineOption(args, defaultValue.get());
+        }
+    }
+
+    private String purgeLogs(Set<String> activeDaemons) {
+        return purgeLogs(parameters.daemonStorage(), parameters.purgeLogPeriod(), activeDaemons);
+    }
+
+    private static Set<String> activeDaemons(DaemonRegistry registry) {
+        return registry.getAll().stream().map(DaemonInfo::getId).collect(Collectors.toSet());
+    }
+
+    /**
+     * Deletes the old logs in {@code storage}, except those of the daemons in {@code activeDaemons}, whose log
+     * files are still open.
+     */
+    static String purgeLogs(Path storage, Duration purgeLogPeriod, Set<String> activeDaemons) {
         if (!Files.isDirectory(storage) || !TimeUtils.isPositive(purgeLogPeriod)) {
             return null;
         }
@@ -437,6 +491,7 @@ public class DefaultClient implements Client {
             storagePath
                     .filter(p -> p.getFileName().toString().endsWith(LOG_EXTENSION))
                     .filter(p -> !log.equals(p))
+                    .filter(p -> !isActiveDaemonLog(p, activeDaemons))
                     .filter(p -> {
                         try {
                             FileTime lmt = Files.getLastModifiedTime(p);
@@ -491,6 +546,19 @@ public class DefaultClient implements Client {
             return String.format(
                     "Purged %d log files with %d exceptions (%s)", deleted.size(), exceptions.size(), logMessage);
         }
+    }
+
+    private static boolean isActiveDaemonLog(Path p, Set<String> activeDaemons) {
+        String name = p.getFileName().toString();
+        if (!name.startsWith("daemon-")) {
+            return false;
+        }
+        // daemon-<id>.log and daemon-<id>.out.log
+        String id = name.substring("daemon-".length(), name.length() - LOG_EXTENSION.length());
+        if (id.endsWith(".out")) {
+            id = id.substring(0, id.length() - ".out".length());
+        }
+        return activeDaemons.contains(id);
     }
 
     private static class DefaultResult implements ExecutionResult {

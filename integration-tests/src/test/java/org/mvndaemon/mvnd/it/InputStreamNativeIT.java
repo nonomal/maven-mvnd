@@ -21,6 +21,7 @@ package org.mvndaemon.mvnd.it;
 import javax.inject.Inject;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 import org.mvndaemon.mvnd.assertj.TestClientOutput;
@@ -60,5 +61,43 @@ class InputStreamNativeIT {
         client.execute(output, "install").assertSuccess();
 
         client.execute(output, "org.mvndaemon.mvnd.test.input-stream:echo-maven-plugin:echo");
+    }
+
+    @Test
+    void installPluginAndCount() throws IOException, InterruptedException {
+        final TestClientOutput output = new TestClientOutput() {
+            boolean sentInput = false;
+            String data = "0123456789";
+
+            @Override
+            public void accept(Message message) {
+                if (message instanceof Message.RequestInput) {
+                    if (!sentInput) {
+                        daemonDispatch.accept(Message.inputResponse(data));
+                        sentInput = true;
+                    } else {
+                        daemonDispatch.accept(Message.inputEof());
+                    }
+                } else if (message instanceof Message.RequestInputAvailable) {
+                    daemonDispatch.accept(Message.inputAvailableData(data.length()));
+                }
+
+                if (!(message instanceof Message.TransferEvent)) {
+                    super.accept(message);
+                }
+            }
+
+            @Override
+            public byte[] nativeStdin() {
+                return data.getBytes(StandardCharsets.UTF_8);
+            }
+        };
+        client.execute(output, "install").assertSuccess();
+
+        client.execute(output, "org.mvndaemon.mvnd.test.input-stream:echo-maven-plugin:countbytes")
+                .assertSuccess();
+
+        output.assertContainsMatchingSubsequence(
+                "Saw 10 bytes available from stdin. Actually read 10 bytes from stdin.");
     }
 }
